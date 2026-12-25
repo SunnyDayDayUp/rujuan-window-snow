@@ -194,10 +194,48 @@ internal class PaperProps {
         visible.clear()
         pocket?.enabled = false
     }
+    // Same local frame for the carousel, selected flake and raised palm.
+    // Lowest vertex of each upright workshop cutout in its own XY plane.
+    // Anchor that vertex through the melt, regardless of the selection angle.
+    private val defaultTip = -.007f to -.140f
+    private val tips = mapOf(
+        "pine" to (-.0045f to -.149f), "six" to (0f to -.147f), "moon" to (.050f to -.134f),
+        "cut5" to (-.0143f to -.14163f), "cut6" to (-.0141f to -.14832f), "cut7" to (-.014f to -.15506f),
+        "cut13" to (-.0282f to -.1425f), "cut14" to (-.0279f to -.14923f), "cut15" to (-.0276f to -.15598f),
+        "cut21" to (-.0418f to -.14291f), "cut22" to (-.0415f to -.14972f), "cut23" to (-.0412f to -.15652f)
+    )
+    // Snapshot the bob and spin at selection to avoid a one-frame jump.
+    private fun meeting(clock: SnowTimeline, craft: String) {
+        val options = snowOptions(craft)
+        val selected = clock.choice
+        val reach = ((clock.ms-58800)/600f).coerceIn(0f,1f)
+        val open = smooth(reach)
+        if (open <= 0f) return
+        val time = (minOf(clock.ms,59400) + if (selected.isEmpty()) clock.held else clock.pickHeld)*.001f
+        val age = (clock.ms-59400).coerceAtLeast(0)*.001f
+        val transfer = smooth(age/1.85f)
+        for ((i,key) in options.withIndex()) {
+            val chosen = key == selected
+            val travel = if (chosen) transfer else 0f
+            val fade = if (chosen) smooth((age-3.2f)/.74f) else smooth(age/.27f)
+            val x = SnowRow.x(i)
+            val y = SnowRow.y + .004f*sin(i+time)
+            val size = .10f*open*(1-.21f*travel)*(1-fade)
+            val spin = time*8f+i*20f
+            val land = chosen && clock.refined
+            val tip = tips[key] ?: defaultTip
+            val endX = if (land) -.01054f-tip.first*size else -.0105f
+            val endY = if (land) -.02440f-tip.second*size else -.0125f
+            val roll = if (land) spin+(360f-spin%360f)*smooth(age/1.45f) else spin+180f*travel
+            show(key,x*(1-travel)+endX*travel,
+                y*(1-travel)+endY*travel + .014f*sin(PI.toFloat()*travel) - .016f*(1-open),
+                .095f*(1-travel)-.0295f*travel, size, roll)
+        }
+    }
     fun draw(clock: SnowTimeline,clip: SnowMotion,craft: String,delivered: String,rhythm: List<Float>) {
         if (props == null) return
         clear()
-        val t=clock.ms*.001f
+        val t=(clock.ms + if (clock.cut == "sock-0" && clock.ms >= 17100) 2850 else 0)*.001f
         fun ease(a: Float,b: Float) = smooth((t-a)/(b-a))
         fun pulse(t:Float) = rhythm.maxOf { smooth(1f-abs(t-it)/.22f) }
         when(clock.id) {
@@ -212,26 +250,42 @@ internal class PaperProps {
                     if (t < 28.61f) tuck(t,delivered)
                     return
                 }
-                val beat = pulse(t-1)
+                val beat = pulse(t - if (clock.cut == "post-0") firstTap(rhythm) else 1f)
                 if (beat>0) show("lamp",-.058f,.052f,.04f,.6f*beat)
+                if (clock.polished && clock.cut == "post-15" && t < 22.1f) {
+                    clip.parts["S46_snow"]?.enabled = false
+                    val pose = SnowCatch.approach(t-15f)
+                    show(delivered.ifBlank { "pine" },pose.x,pose.y,pose.z,.094f,pose.roll)
+                    return
+                }
                 if (t in 20.3f..28.65f) {
                     val f=ease(22.1f,24.56f)
                     val scale=if (clip.deviceHandoff) (if (t>=22.1f) 1f else 0f) else ease(20.47f,21.79f)
                     if (scale>0) {
                         clip.parts["S46_snow"]?.enabled=false
-                        val startX=if (clip.deviceHandoff) .019f else .093f
-                        val startY=if (clip.deviceHandoff) -.034f else -.022f
+                        val caught = clock.cut == "post-15"
+                        val startX=if (caught) SnowCatch.x else if (clip.deviceHandoff) .019f else .093f
+                        val startY=if (caught) SnowCatch.y else if (clip.deviceHandoff) -.034f else -.022f
+                        val startZ=if (caught) SnowCatch.z else .064f
+                        val size=if (caught) .094f+.017f*f else .111f
                         show(delivered.ifBlank { "pine" },startX+(.033f-startX)*f,
-                            startY+.012f*sin(f*3.14f)+(-.026f-startY)*f,.064f-.013f*f,.111f*scale,180*f)
+                            startY+.012f*sin(f*3.14f)+(-.026f-startY)*f,startZ+(.051f-startZ)*f,size*scale,180*f)
                     }
                 }
             }
-            "seal" -> if (t in 6f..9.3f) {
-                show("lamp",-.05f,-.095f,.081f,(.32f+.10f*cos(6*t))*ease(6f,6.5f)*(1-ease(9f,9.3f)))
+            "seal" -> {
+                val highlight = if (clock.cut == "seal-0")
+                    ease(18.5f,19f)*(1-ease(19.5f,19.76f))
+                else ease(6f,6.5f)*(1-ease(9f,9.3f))
+                if (highlight>0) show("lamp",-.05f,-.095f,.081f,(.32f+.10f*cos(6*t))*highlight)
             }
             "window" -> {
+                if (clock.cut == "window-49") {
+                    meeting(clock,craft)
+                    return
+                }
                 if (clock.waiting == WaitFor.KNOCK && clock.taps.isNotEmpty()) {
-                    val age=(clock.held-clock.taps.last())*.001f
+                    val age=clock.knockAge*.001f
                     show("lamp",-.038f,.008f,.048f,.52f*(1-smooth(age/.29f)))
                 }
                 if (t in 67.8f..72.19f && clock.choice.isEmpty()) {

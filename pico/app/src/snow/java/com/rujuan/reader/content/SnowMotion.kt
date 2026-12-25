@@ -40,13 +40,16 @@ private class Track(val owner: Entity, val kind: Int, val name: String, val keys
 
 internal const val PREFIX = "books/window-snow/"
 
-internal class SnowMotion(assets: AssetManager, id: String, root: Entity, private val shotStart: Int? = null) {
+internal class SnowMotion(assets: AssetManager, id: String, root: Entity, private val shotStart: Int? = null, private val revised: Boolean = false, private val polished: Boolean = false) {
     val parts = mutableMapOf<String,Entity>()
     private val players = mutableListOf<AnimationPlaybackController>()
     private val flakes = mutableListOf<Entity>()
     private val falling = mutableListOf<Entity>()
+    private var pickedAt = -1
     private var envelope: Entity? = null
+    var firstSnow = 0f
     val deviceHandoff = shotStart != null && id == "post-15"
+    private val idForClip = id
     val windowMeeting = shotStart != null && id == "window-49"
     private val tracks: List<Track>
     private var frame = -1
@@ -57,12 +60,13 @@ internal class SnowMotion(assets: AssetManager, id: String, root: Entity, privat
                 fun collect(e: Entity) {
                     val key = e.getName().orEmpty()
                     if (key == "S61_snow" || key == "SnowCrystal") {
-                        e.enabled = true
+                        e.enabled = !revised || key != "S61_snow"
                         parts[if (key=="SnowCrystal") "S46_snow" else key] = e
                     } else if (key.startsWith("Flurry_")) {
                         falling.add(e)
                     } else if (key == "DoorLetter") {
                         envelope = e
+                        if (revised) e.transform.setEulerAngles(com.pico.spatial.core.math.EulerAngles(0f,0f,0f))
                     } else if (key.startsWith("WindowSnow_")) {
                         e.enabled = false
                         flakes.add(e)
@@ -101,6 +105,13 @@ internal class SnowMotion(assets: AssetManager, id: String, root: Entity, privat
             }
         }
     }
+    fun acknowledgeLetter() {
+        if (polished) {
+            if (pickedAt < 0) pickedAt = maxOf(frame, 950)
+            return
+        }
+        if (revised) envelope?.transform?.setEulerAngles(com.pico.spatial.core.math.EulerAngles(-6f,0f,0f))
+    }
     fun stop() {
         for (p in players) if (p.valid) p.stop()
         players.clear()
@@ -122,12 +133,14 @@ internal class SnowMotion(assets: AssetManager, id: String, root: Entity, privat
             val seconds = (ms - shotStart).coerceAtLeast(0) * .001f
             for (p in players) if (p.valid) {
                 val duration = p.getDuration()
-                if (duration > .001f) p.setTime(if (deviceHandoff) minOf(seconds,duration-.001f) else seconds % duration)
+                if (duration > .001f) p.setTime(if (deviceHandoff || revised && idForClip != "cloud-0") minOf(seconds,duration-.001f) else seconds % duration)
             }
             // A row now moves down continuously, without interpolating the
             // wrap back to the top or scaling about the room origin.
             for ((i,row) in falling.withIndex()) {
-                val t = (seconds/(3.4f+.13f*i) + .2f*i) % 1f
+                val age = if (revised) seconds - firstSnow - i*.18f else seconds
+                if (age < 0f) { row.enabled = false; continue }
+                val t = (age/(3.4f+.13f*i) + if (revised) 0f else .2f*i) % 1f
                 row.enabled = t > .015f && t < .985f
                 row.transform.position = Vector3(.016f*sin(seconds+i), .62f-1.18f*t, 0f)
             }
@@ -135,7 +148,20 @@ internal class SnowMotion(assets: AssetManager, id: String, root: Entity, privat
                 val u = ((seconds-.65f)/2.7f).coerceIn(0f,1f)
                 val f = u*u*(3f-2f*u)
                 it.enabled = u > 0f
-                it.transform.position = Vector3(-.473f+.614f*f,0f,-.154f+.311f*f)
+                val x = -.473f+.614f*f
+                val z = -.154f+.311f*f
+                if (polished && pickedAt >= 0) {
+                    // Keep the back corner fixed on the mat while the near
+                    // corner lifts. The scan's origin is far above the floor.
+                    val age = (ms-pickedAt)*.001f
+                    val tilt = letterTilt(age)
+                    val a = tilt*PI.toFloat()/180f
+                    val y0 = -.52148f
+                    val z0 = .64227f
+                    it.transform.setEulerAngles(com.pico.spatial.core.math.EulerAngles(tilt,0f,0f))
+                    it.transform.position = Vector3(x, y0*(1-cos(a))+z0*sin(a),
+                        z+z0*(1-cos(a))-y0*sin(a))
+                } else it.transform.position = Vector3(x,0f,z)
             }
             return
         }

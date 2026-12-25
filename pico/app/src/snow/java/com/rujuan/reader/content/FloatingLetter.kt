@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,12 +62,13 @@ private fun Homecoming(reveal: Float, action: () -> Unit) {
         Column(Modifier.offset(y = (26f - 158f * reveal).dp).size(412.dp,262.dp)
             .background(Color(0xfffffcf1), RoundedCornerShape(8.dp))
             .border(2.dp, pineInk, RoundedCornerShape(8.dp)).padding(26.dp)) {
-            Ink("亲爱的圣诞老人，", 24, pineInk)
+            Ink("圣诞老人  收", 24, pineInk)
             Ink("✦     ✦     ✦", 21, berry, Modifier.padding(top=14.dp))
         }
-        LetterPaper(318, Modifier.offset(y=55.dp), "12.25") {
-            Ink("圣诞老人  收", 30, ink, Modifier.align(Alignment.Center))
-            Ink("✦", 32, berry, Modifier.align(Alignment.BottomCenter))
+        LetterPaper(318, Modifier.offset(y=55.dp)) {
+            Ink("极地工坊 · 夜班", 19, pineInk)
+            Ink("四楼窗边的你  亲启", 30, ink, Modifier.align(Alignment.Center))
+            Box(Modifier.align(Alignment.BottomCenter)) { WaxSeal(action) }
         }
     }
 }
@@ -84,9 +87,30 @@ private fun Invitation(copy: LetterCopy, action: () -> Unit) {
 }
 
 @Composable
-private fun FirSketch(pulled: Boolean, interactive: Boolean, onDrag: (Float) -> Unit, onTap: () -> Unit) {
+private fun FirSketch(pulled: Boolean, interactive: Boolean, waiting: Boolean, onDrag: (Float) -> Unit, onTap: () -> Unit) {
     val green = pineInk.copy(alpha = if (pulled) .24f else .95f)
-    val touch = if (!interactive) Modifier else Modifier
+    // A premature touch lights the drawn star without starting the room
+    // sequence or consuming the first valid pull after the closing line.
+    var attempts by remember(waiting) { mutableIntStateOf(0) }
+    var glow by remember(waiting) { mutableStateOf(0f) }
+    LaunchedEffect(waiting,attempts) {
+        if (waiting && attempts > 0) {
+            val start = withFrameNanos { it }
+            do {
+                val age = withFrameNanos { it-start } / 650000000f
+                glow = 1f-smooth(age)
+            } while (glow > 0f)
+        }
+    }
+    val touch = if (waiting) Modifier
+        .semantics { contentDescription = "听完旁白就能拉出圣诞树" }
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                attempts++
+            }
+        }
+    else if (!interactive) Modifier else Modifier
         .semantics { contentDescription = "从信里拉出圣诞树" }
         .pointerInput(Unit) {
             var offset = Offset.Zero
@@ -116,6 +140,10 @@ private fun FirSketch(pulled: Boolean, interactive: Boolean, onDrag: (Float) -> 
         // Leave the last pencil stroke open, as on the child's classroom drawing.
         val tips = listOf(.57f to .014f,.594f to .075f,.665f to .075f,.61f to .12f,
             .63f to .186f,.57f to .146f,.51f to .186f,.53f to .12f,.475f to .075f,.546f to .075f)
+        if (glow > 0f) {
+            drawCircle(Color(0xffffbd37).copy(alpha=.20f*glow),20.dp.toPx(),point(.57f,.1f))
+            drawCircle(Color(0xffffd75c).copy(alpha=.88f*glow),9.dp.toPx(),point(.57f,.1f))
+        }
         val gold = Color(0xffcc851d).copy(alpha = green.alpha)
         tips.zipWithNext { a,b -> line(point(a.first,a.second),point(b.first,b.second),2.6f,gold) }
     }
@@ -135,7 +163,7 @@ private fun Card(copy: LetterCopy, snowing: Boolean, canPull: Boolean, pulled: B
         }
         Ink("六岁的我", 21, ink, Modifier.align(Alignment.BottomStart).padding(bottom=22.dp))
         Box(Modifier.align(Alignment.BottomEnd)) {
-            FirSketch(pulled, canPull && !pulled, drag, action)
+            FirSketch(pulled, canPull && !pulled, snowing && !canPull && !pulled, drag, action)
         }
     }
 }

@@ -222,4 +222,219 @@ class SnowTimelineTest {
             advance(5000); assertTrue(complete)
         }
     }
+
+    @Test fun meetingWaitsForTheHandAndUsesEachResponseOnce() {
+        for ((i,reply) in listOf("nod","shake","touch","").withIndex()) {
+            for (pattern in listOf("pine","moon","six","cut21")) {
+                SnowTimeline("window",88000,49000,true,64349,true,"window-49").run {
+                    stop(REPLY)
+                    advance(3100)
+                    assertTrue(sceneMs() in 52200..52999)
+                    assertTrue(accept(REPLY,reply))
+                    assertEquals(53000+i*3000,sceneMs())
+                    assertEquals(if (reply=="shake") "" else reply,branchFor("window-52300"))
+                    advance(if (reply=="touch") 3999 else 2999)
+                    assertTrue(ms < 56200)
+                    advance(1)
+                    assertEquals(56200,ms)
+                    assertEquals(65000,sceneMs())
+                    stop(PICK)
+                    assertEquals(59400,ms)
+                    advance(19750)
+                    assertTrue(sceneMs() in 68250..69749)
+                    assertTrue(accept(PICK,pattern))
+                    assertEquals(19750,pickHeld)
+                    assertEquals(70000,sceneMs())
+                    advance(1850)
+                    assertEquals(61250,ms)
+                    assertFalse(accept(PICK,pattern))
+                    advance(3098)
+                    assertTrue(reading)
+                    advance(1152)
+                    assertTrue(complete)
+                    assertEquals(73000,sceneMs())
+                }
+            }
+        }
+    }
+
+    @Test fun rapidKnocksAreQueuedUntilTheThirdStrokeEnds() {
+        SnowTimeline("window",23000,10000,cut="window-10").run {
+            stop(KNOCK)
+            assertTrue(accept(KNOCK))
+            advance(139)
+            assertFalse(accept(KNOCK))
+            advance(1)
+            assertTrue(accept(KNOCK))
+            advance(140)
+            assertTrue(accept(KNOCK))
+            assertEquals(listOf(0,300,600),taps)
+            advance(470)
+            assertEquals(12000,sceneMs())
+            advance(149)
+            assertFalse(knocked)
+            advance(1)
+            assertTrue(knocked)
+            assertEquals(14000,sceneMs())
+            confirm(MOVE)
+            advance(5000)
+            assertTrue(complete)
+            assertEquals(15100,sceneMs())
+        }
+    }
+
+    @Test fun pettingAndTimingOutUseDifferentClips() {
+        for (touch in listOf(false,true)) {
+            SnowTimeline("roof",17000,10000,false,18829,cut="roof-10").run {
+                stop(CAT)
+                if (touch) assertTrue(accept(CAT)) else advance(1750)
+                advance(500)
+                assertEquals(if (touch) 19500 else 13200,sceneMs())
+                advance(500)
+                assertEquals(13700,sceneMs())
+            }
+        }
+    }
+
+    @Test fun directAndCarriedSealPressHaveTheSameSingleStroke() {
+        for (carry in listOf(false,true)) {
+            SnowTimeline("seal",55000,46000,cut="seal-46").run {
+                if (carry) assertTrue(openLetter(SEAL))
+                else {
+                    stop(SEAL)
+                    advance(22000)
+                    assertEquals(46000,sceneMs())
+                    assertTrue(accept(SEAL))
+                }
+                assertFalse(accept(SEAL))
+                advance(430)
+                assertEquals(46430,sceneMs())
+                advance(6000)
+                assertEquals(48700,sceneMs())
+                assertTrue(complete)
+            }
+        }
+    }
+
+    @Test fun refinedCutsKeepTheLastSyllableAndShortenOnlyIdleTails() {
+        for ((id,cut,end) in listOf(
+            Triple("post","post-0",14350), Triple("cloud","cloud-12",30250),
+            Triple("cloud","cloud-65",75000), Triple("cloud","cloud-95",100000)
+        )) {
+            val start = cut.substringAfter("-").toInt()*1000
+            for (voice in listOf(0,end+330)) {
+                SnowTimeline(id,end+1000,start,speechEndMs=voice,cut=cut,refined=true).run {
+                    advance(maxOf(end,voice)-start-1)
+                    assertFalse(complete)
+                    advance(1)
+                    assertTrue(complete)
+                    assertFalse(reading)
+                }
+            }
+        }
+        SnowTimeline("roof",20000,10000,cut="roof-10",refined=true).run {
+            stop(CAT)
+            advance(999)
+            assertEquals(CAT,waiting)
+            advance(1)
+            assertNull(waiting)
+        }
+    }
+
+    @Test fun refinedKnocksShowThePromptAndPlayAllThreeStrokes() {
+        SnowTimeline("window",23000,10000,cut="window-10",refined=true).run {
+            stop(KNOCK)
+            assertEquals(11000,ms)
+            repeat(3) {
+                assertTrue(accept(KNOCK))
+                advance(150)
+                assertEquals(12000,sceneMs())
+                advance(150)
+            }
+            assertTrue(knocked)
+            advance(1100)
+            assertEquals(15100,sceneMs())
+            confirm(MOVE)
+            assertEquals(15900,ms)
+            advance(700)
+            assertTrue(complete)
+        }
+    }
+
+    @Test fun refinedMeetingLeavesBothIdlePosesWithoutJumpingOrClippingSpeech() {
+        for (hold in listOf(0,401,1600,2719,3199)) {
+            for (pattern in listOf("pine","moon","six","cut21")) {
+                SnowTimeline("window",88000,49000,true,64349,true,"window-49",true,59109).run {
+                    stop(REPLY)
+                    advance(hold)
+                    val beforeReply = sceneMs()
+                    assertTrue(accept(REPLY,"touch"))
+                    assertEquals(beforeReply,sceneMs())
+                    advance(700)
+                    assertEquals(59700,sceneMs())
+                    stop(PICK)
+                    advance(hold)
+                    val beforePick = sceneMs()
+                    assertTrue(accept(PICK,pattern))
+                    assertEquals(beforePick,sceneMs())
+                    advance(4199)
+                    assertFalse(complete)
+                    advance(1)
+                    if (pattern=="six") {
+                        assertTrue(reading)
+                        advance(1249)
+                        assertFalse(complete)
+                        advance(1)
+                    }
+                    assertTrue(complete)
+                    assertFalse(reading)
+                }
+            }
+        }
+    }
+
+    @Test fun longerCatPromptAndEarlierVoiceStayInSync() {
+        for (pet in listOf(false,true)) {
+            SnowTimeline("roof",17000,10000,false,18529,cut="roof-10",
+                refined=true,polished=true).run {
+                stop(CAT)
+                advance(1299)
+                assertEquals(CAT,waiting)
+                if (pet) assertTrue(accept(CAT)) else advance(1)
+                assertNull(waiting)
+                assertEquals(if (pet) 19000 else 12700,sceneMs())
+                advance(850)
+                assertEquals(13550,ms)
+                advance(4978)
+                assertTrue(reading)
+                advance(1)
+                assertTrue(complete)
+            }
+        }
+    }
+
+    @Test fun catchHoldsPositionAndAngleUntilTheReaderChooses() {
+        val rest = SnowCatch.Pose(SnowCatch.x,SnowCatch.y,SnowCatch.z,0f)
+        assertEquals(rest,SnowCatch.approach(7f))
+        assertEquals(rest,SnowCatch.approach(7.1f))
+        assertTrue(SnowCatch.approach(6.5f).y > rest.y)
+        assertTrue(SnowCatch.approach(6.5f).z > rest.z)
+    }
+
+    @Test fun envelopeTiltsOnlyOnceAndReturnsToFloor() {
+        assertEquals(0f,letterTilt(-1f),.00001f)
+        assertEquals(-4f,letterTilt(.26f),.00001f)
+        assertTrue(letterTilt(.55f) in -4f..0f)
+        assertEquals(0f,letterTilt(.76f),.00001f)
+        assertEquals(0f,letterTilt(10f),.00001f)
+    }
+
+    @Test fun recipeLabelsFollowEachFlightAndEndWithThePage() {
+        assertEquals("",mixingStep(38559))
+        assertTrue(mixingStep(38560).contains("1/3"))
+        assertTrue(mixingStep(40020).contains("2/3"))
+        assertTrue(mixingStep(41480).contains("3/3"))
+        assertEquals("雪花正在成形",mixingStep(43000))
+        assertEquals("",mixingStep(44600))
+    }
 }

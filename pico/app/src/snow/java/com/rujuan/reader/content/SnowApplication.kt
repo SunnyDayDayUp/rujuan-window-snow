@@ -36,6 +36,9 @@ internal class SnowStory(
 ) : StoryPlayback {
     private val assets = context.assets
     private fun script(file: String) = assets.open("${PREFIX}narration/$file.json").bufferedReader().use { it.readText() }
+    private val edition = if (assets.list("${PREFIX}narration")?.contains("edition.json") == true)
+        JSONObject(script("edition")).optInt("version") else 0
+    private val revised = edition >= 6
     private val branches = JSONObject(script("branches"))
     private val missing = JSONArray(script("missing")).let { entries ->
         List(entries.length()) { entries.getString(it) }.toSet()
@@ -53,7 +56,7 @@ internal class SnowStory(
     private var face by mutableStateOf<LetterFace?>(null)
     private var letterPose: Pose? = null
     private var pending: WaitFor? = null
-    private var earlyLetter = false
+    private var earlyLetter by mutableStateOf(false)
     private var queuedTurn by mutableStateOf(false)
     private var noteReveal by mutableStateOf(0f)
     private var canPull by mutableStateOf(false)
@@ -66,10 +69,14 @@ internal class SnowStory(
     private var paused by mutableStateOf(false)
     private var done by mutableStateOf(false)
     private var count by mutableIntStateOf(0)
+    private var triedOutfit by mutableStateOf(false)
+    private var lastPart by mutableStateOf("")
+    private var mixing by mutableStateOf("")
     private var outfit by mutableStateOf(Outfit(finishes.mapValues { (part, options) ->
         prefs.getInt("style.$part",0).coerceIn(options.indices)
     }))
     private fun chooseOutfit(selected: Outfit) {
+        if (sgs && edition >= 7 && page.id == "cloud-95" && !clock.reading) triedOutfit = true
         outfit = selected
         pageModel?.applyOutfit(selected)
         val edit = prefs.edit()
@@ -82,7 +89,8 @@ internal class SnowStory(
     private fun rhythm(): List<Float> {
         val a = prefs.getInt("first",280)*.001f
         val b = prefs.getInt("second",740)*.001f
-        return listOf(0f,a,a+b)
+        val scale = if (revised) minOf(1f,4.45f/(a+b).coerceAtLeast(.1f)) else 1f
+        return listOf(0f,a*scale,(a+b)*scale)
     }
     private val room = WinterRoom(reader)
     private val paper = PaperProps()
@@ -129,7 +137,7 @@ internal class SnowStory(
             }
         }
         if (page.spread == "cloud" || page.spread == "window") model.applyOutfit(outfit)
-        motion = if (sgs) SnowMotion(assets,page.id,model,page.startMs) else SnowMotion(assets,page.spread,model)
+        motion = if (sgs) SnowMotion(assets,page.id,model,page.startMs,revised,edition >= 8) else SnowMotion(assets,page.spread,model)
         load = scope.launch {
             try {
                 if (page.spread == "reply") {
@@ -159,6 +167,9 @@ internal class SnowStory(
         playing?.cancel()
         paused = false
         done = false
+        triedOutfit = false
+        lastPart = ""
+        mixing = ""
         count = 0
         waiting = null
         voice.stop()
@@ -166,10 +177,14 @@ internal class SnowStory(
         resumeAudio(resumed && !reader.adjusting)
         clock = SnowTimeline(page.spread,page.startMs+page.seconds*1000,page.startMs,
                 page.lastShot,page.cues.maxOfOrNull { it.end } ?: 0,
-                singlePick = page.id == "window-49" && page.cues.none { it.sourceStart == 62370 })
-        motion.draw(clock.poseMs)
+                singlePick = page.id == "window-49" && page.cues.none { it.sourceStart == 62370 },
+                cut = if (sgs && revised) page.id else "", refined = sgs && edition >= 7,
+                commonSpeechEndMs = page.cues.filterNot { it.branchOnly }.maxOfOrNull { it.end } ?: 0,
+                polished = sgs && edition >= 8)
         if (clock.ms <= WaitFor.KNOCK.at && page.spread == "window") knocks = null
         val rhythm = rhythm()
+        motion.firstSnow = firstTap(rhythm) + rhythm.last()
+        motion.draw(if (clock.cut.isEmpty()) clock.poseMs else clock.sceneMs())
         paper.clear()
         playing = scope.launch {
             var last = withFrameNanos { it }
@@ -188,11 +203,10 @@ internal class SnowStory(
                 // The village keeps moving while the visitor decides whether
                 // to tour it. Its 60 s animation outlasts the spoken cue.
                 if (page.roomScale) motion.draw(page.startMs + elapsed)
-                // Character loops keep breathing while a reader decides. Only
-                // move the performance clock. The cue clock stays at the gate.
-                val loop = sgs && !reader.onPaper && page.id in idleClips
+                // Legacy SGS clips loop independently of the narration clock.
+                val loop = sgs && !revised && !reader.onPaper && page.id in idleClips
                 if (loop) motion.draw(page.startMs + elapsed)
-                if (sgs && (page.id == "window-40" || clock.taps.size == 3)) {
+                if (sgs && (page.id == "window-40" || clock.knocked)) {
                     afterKnock += dt
                     motion.drift(afterKnock*.001f)
                 }
@@ -203,7 +217,10 @@ internal class SnowStory(
                 }
                 if (snowing) room.draw(ns*1e-9f,treeClock ?: clock,checkNotNull(letterPose),delivered)
                 if (!done) {
+                    val before = clock.knocked
                     clock.advance(dt)
+                    if (clock.polished && page.id == "cloud-35") mixing = mixingStep(clock.ms)
+                    if (revised && !before && clock.knocked) music.play(WindowCue.KNOCK)
                     if (sgs && page.id == "reply-0") {
                         noteReveal = smooth((clock.ms - 4150) / 1800f)
                     }
@@ -212,7 +229,11 @@ internal class SnowStory(
                         waiting?.let { Log.i(TAG,"Waiting ${page.id} $it") }
                     }
                     if (!reader.onPaper && !page.roomScale) {
-                        if (!loop) motion.draw(if (sgs && page.id == "window-10") knockPose() else clock.poseMs)
+                        if (!loop) motion.draw(when {
+                            clock.cut.isNotEmpty() -> clock.sceneMs()
+                            sgs && page.id == "window-10" -> knockPose()
+                            else -> clock.poseMs
+                        })
                         paper.draw(clock,motion,crafted,delivered,rhythm)
                     }
                     line()
@@ -312,7 +333,7 @@ internal class SnowStory(
             count = taps.size
             if (count == 3) {
                 knocks = (taps[1]-taps[0]) to (taps[2]-taps[1])
-                music.play(WindowCue.KNOCK)
+                if (!revised) music.play(WindowCue.KNOCK)
             }
         }
         if (gate == WaitFor.GIVE || gate == WaitFor.PICK && clock.singlePick) {
@@ -385,7 +406,8 @@ internal class SnowStory(
                 false
             }
             WaitFor.GIVE -> near(-.04f,-.028f,.057f,.057f)
-            WaitFor.RECEIVE -> near(.062f,-.025f,.078f,.061f)
+            WaitFor.RECEIVE -> if (clock.cut == "post-15") near(SnowCatch.x,SnowCatch.y,.067f,.054f)
+                else near(.062f,-.025f,.078f,.061f)
             else -> abs(p.x)<.24f && abs(p.y)<.18f
         }
         if (accept) action(gate)
@@ -394,6 +416,7 @@ internal class SnowStory(
     private fun pickEarly(gate: WaitFor) {
         if (gate == WaitFor.LETTER && clock.reading) {
             earlyLetter = true
+            motion.acknowledgeLetter()
             return
         }
         if (clock.ms < gate.at) clock.advance(gate.at - clock.ms)
@@ -578,6 +601,7 @@ internal class SnowStory(
         val gate = waiting
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
             when {
+                earlyLetter -> { Text("旁白结束后捡起信封"); pauseButton() }
                 gate == WaitFor.REPLY -> {
                     listOf("nod" to "点头","shake" to "摇头","touch" to "碰掌","" to "沉默").forEach { (key,label) ->
                         Button(onClick={ action(gate,key) }) { Text(label) }
@@ -589,6 +613,7 @@ internal class SnowStory(
                         Button(onClick={ action(gate,key) }) { Text(cuts[key] ?: "我的纸样") }
                     }
                 }
+                gate == WaitFor.KNOCK && count == 3 -> Text("敲窗　3 / 3")
                 gate != null -> {
                     Button(onClick={ action(gate) }) {
                         Text(when(gate) {
@@ -610,11 +635,15 @@ internal class SnowStory(
                 }
                 page.id == "cloud-95" -> {
                     for ((part,colors) in finishes) {
-                        Button(onClick = { chooseOutfit(outfit.next(part)) }) {
-                            Text("${clothes[part]} · ${colors[outfit.selection(part)]} ›")
+                        Button(onClick = {
+                            chooseOutfit(outfit.next(part))
+                            if (clock.polished) lastPart = part
+                        }) {
+                            val mark = if (lastPart == part) "✓ " else ""
+                            Text("$mark${clothes[part]} · ${colors[outfit.selection(part)]} ›")
                         }
                     }
-                    if (done) Button(onClick={ reader.go(i+1) }) { Text("翻到下一页") }
+                    if (done || triedOutfit) Button(onClick={ reader.go(i+1) }) { Text("翻到下一页") }
                     else pauseButton()
                 }
                 page.id == "cloud-12" -> {
@@ -624,7 +653,7 @@ internal class SnowStory(
                 }
                 done -> Button(onClick={ reader.go(i+1) }) { Text("翻到下一页") }
                 else -> {
-                    Text(reader.pages[i].title,style=PicoTheme.typography.bodyMedium)
+                    Text(mixing.ifEmpty { reader.pages[i].title },style=PicoTheme.typography.bodyMedium)
                     pauseButton()
                 }
             }
